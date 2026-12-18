@@ -342,12 +342,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_doctor(as_json=as_json)
 
     if args.command in ("ui", "server"):
-        from .server import serve
+        from .server import cli_port_choice, port_in_use, serve
 
         host = getattr(args, "host", "127.0.0.1")
-        port = getattr(args, "port", DEFAULT_PORT)
+        port, fallback = cli_port_choice(
+            getattr(args, "port", DEFAULT_PORT), DEFAULT_PORT, argv=cleaned
+        )
         try:
-            serve(host=host, port=port)
+            serve(host=host, port=port, fallback=fallback)
+        except OSError as exc:
+            if port_in_use(exc):
+                return _fail(
+                    f"Can't open {host}:{port}: address already in use "
+                    "(by TrajectoryLock or another local app).",
+                    "trajectorylock ui --port <other port>",
+                )
+
+            raise
         except ValueError as exc:
             return _fail(str(exc), "trajectorylock ui")
         except OSError as exc:

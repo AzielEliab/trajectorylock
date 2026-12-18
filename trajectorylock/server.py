@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import errno
+import os
+import sys
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -127,14 +130,73 @@ class Handler(BaseHTTPRequestHandler):
         print(f"{self.address_string()} - {fmt % args}")
 
 
+# --- Port fallback (ARCH-001 port collisions) ---------------------------------
+# The documented default port stays the first try. When the caller did not pick a
+# port and the default is taken (EADDRINUSE on bind), bind the next free port in
+# default..default+PORT_FALLBACK_SPAN directly (no connect_ex probe). An explicit
+# --port never moves: it fails with an accurate "already in use" message.
+PORT_FALLBACK_SPAN = 20
+
+
+def port_in_use(exc: OSError) -> bool:
+    return exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) == 10048
+
+
+def bind_with_fallback(factory, host: str, port: int, fallback: bool):
+    """Call factory(host, candidate) which binds; return (server, bound_port).
+
+    factory must raise OSError (or the app's own bind error) when the port is taken.
+    """
+    port = int(port)
+    if not fallback or port <= 0:
+        return factory(host, port), port
+    last_exc: OSError | None = None
+    for candidate in range(port, min(port + PORT_FALLBACK_SPAN, 65535) + 1):
+        try:
+            return factory(host, candidate), candidate
+        except OSError as exc:
+            if not port_in_use(exc):
+                raise
+            last_exc = exc
+    raise OSError(
+        errno.EADDRINUSE,
+        f"no free port in {port}-{min(port + PORT_FALLBACK_SPAN, 65535)} ({last_exc})",
+    )
+
+
+def cli_port_choice(port, default_port: int, argv=None, env_names=()):
+    """Return (port, fallback). fallback is False when --port (or a port env var) was given."""
+    # argv=None means the process arguments; pass the argv that argparse parsed.
+    args = list(sys.argv[1:] if argv is None else argv)
+    if any(a == "--port" or a.startswith("--port=") for a in args):
+        return (default_port if port is None else int(port)), False
+    for name in env_names:
+        raw = (os.environ.get(name) or "").strip()
+        if raw:
+            try:
+                return int(raw), False
+            except ValueError:
+                raise ValueError(f"{name} must be an integer port (got {raw!r}).") from None
+    return (default_port if port is None else int(port)), True
+# --- end port fallback --------------------------------------------------------
+
+
 def make_server(host: str, port: int) -> ThreadingHTTPServer:
     if host not in LOOPBACK:
         raise ValueError(f"UI binds loopback only ({', '.join(sorted(LOOPBACK))}); refused {host!r}")
     return ThreadingHTTPServer((host, port), Handler)
 
 
-def serve(host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> None:
-    server = make_server(host, port)
+def serve(host: str = "127.0.0.1", port: int = DEFAULT_PORT, *, fallback: bool = False) -> None:
+    requested_port = port
+    server, _bound = bind_with_fallback(make_server, host, port, fallback)
+    bound_port = int(server.server_address[1])
+    if bound_port != int(requested_port):
+        print(
+            f"Port {requested_port} is already in use (by TrajectoryLock or another local app); "
+            f"using port {bound_port} instead."
+        )
+    port = bound_port
     print(f"Open http://{host}:{port}/")
     try:
         server.serve_forever()
@@ -154,9 +216,18 @@ def main(argv=None) -> int:
         help="Permit non-loopback bind (Docker). Default refuses 0.0.0.0.",
     )
     args = parser.parse_args(argv)
+    port, fallback = cli_port_choice(args.port, DEFAULT_PORT, argv=argv)
     if args.allow_non_loopback:
-        server = ThreadingHTTPServer((args.host, args.port), Handler)
-        print(f"Open http://{args.host}:{args.port}/")
+        server, _bound = bind_with_fallback(
+            lambda h, p: ThreadingHTTPServer((h, p), Handler), args.host, port, fallback
+        )
+        bound_port = int(server.server_address[1])
+        if bound_port != port:
+            print(
+                f"Port {port} is already in use (by TrajectoryLock or another local app); "
+                f"using port {bound_port} instead."
+            )
+        print(f"Open http://{args.host}:{bound_port}/")
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -164,7 +235,7 @@ def main(argv=None) -> int:
         finally:
             server.server_close()
         return 0
-    serve(host=args.host, port=args.port)
+    serve(host=args.host, port=port, fallback=fallback)
     return 0
 
 
