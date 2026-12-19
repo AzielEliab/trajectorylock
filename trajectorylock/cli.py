@@ -18,6 +18,25 @@ from .integrity import sha256_file
 from .pipeline import analyze_case
 from .scope import AUTHOR, DEFAULT_PORT, LIMITATION, __version__
 
+
+def port_number(value: str) -> int:
+    """argparse type for --port: a whole number from 0 to 65535 (0 = OS-picked free port).
+
+    Rejects out-of-range values up front with a usage error (exit 2) instead of
+    letting the bind fail later with OverflowError.
+    """
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(
+            f"port must be a whole number from 0 to 65535 (got {value!r})"
+        ) from None
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError(
+            f"port must be a whole number from 0 to 65535 (got {port})"
+        )
+    return port
+
 UI_URL = f"http://127.0.0.1:{DEFAULT_PORT}/"
 
 WELCOME = f"""TrajectoryLock pulls a satellite frame for a place and time, then checks how close a measured line is to a claimed line.
@@ -158,7 +177,7 @@ def _build_parser() -> HumanParser:
     ):
         command = sub.add_parser(name, help=help_text, description=help_text)
         command.add_argument("--host", default="127.0.0.1", help="loopback address (default 127.0.0.1)")
-        command.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port (default {DEFAULT_PORT})")
+        command.add_argument("--port", type=port_number, default=DEFAULT_PORT, help=f"port (default {DEFAULT_PORT})")
 
     doctor = sub.add_parser(
         "doctor",

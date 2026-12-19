@@ -16,6 +16,25 @@ from .integrity import canonical_hash, sha256_file
 from .pipeline import analyze_case
 from .scope import AUTHOR, DEFAULT_PORT, GUARDRAIL, LIMITATION, LOOPBACK, SPEC, __version__
 
+
+def port_number(value: str) -> int:
+    """argparse type for --port: a whole number from 0 to 65535 (0 = OS-picked free port).
+
+    Rejects out-of-range values up front with a usage error (exit 2) instead of
+    letting the bind fail later with OverflowError.
+    """
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(
+            f"port must be a whole number from 0 to 65535 (got {value!r})"
+        ) from None
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError(
+            f"port must be a whole number from 0 to 65535 (got {port})"
+        )
+    return port
+
 STATIC = Path(__file__).with_name("static")
 MAX_BODY = 10_000_000
 
@@ -209,7 +228,7 @@ def serve(host: str = "127.0.0.1", port: int = DEFAULT_PORT, *, fallback: bool =
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="TrajectoryLock local workbench (loopback).")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--port", type=port_number, default=DEFAULT_PORT)
     parser.add_argument(
         "--allow-non-loopback",
         action="store_true",
